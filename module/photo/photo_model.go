@@ -1,6 +1,9 @@
 package photo
 
-import "time"
+import (
+	req "github.com/strbagus/gof-gallery/pkg/request"
+	"time"
+)
 
 type Photo struct {
 	ID        int       `json:"id"`
@@ -16,3 +19,9 @@ type CreatePhotoReq struct {
 	Filename  string `json:"filename" validate:"required"`
 	Preview   string `json:"preview" validate:"required"`
 }
+
+type ListPhotoRequest struct {
+	req.Pagination
+	Token string `query:"token"`
+}
+

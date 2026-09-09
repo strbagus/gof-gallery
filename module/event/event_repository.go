@@ -124,6 +124,7 @@ func GetEventBySlug(ctx context.Context, slug string) (EventDetailResponse, erro
 			e.date,
 			e.description,
 			e.is_private,
+			coalesce(e.salt, ''),
 			(select count(*) from public.photos p where p.event_id = e.id) as total_photos
 		from
 			public.events e
@@ -138,6 +139,7 @@ func GetEventBySlug(ctx context.Context, slug string) (EventDetailResponse, erro
 		&item.Date,
 		&item.Description,
 		&item.IsPrivate,
+		&item.Salt,
 		&item.TotalPhotos,
 	)
 	return item, err
@@ -229,5 +231,19 @@ func DeleteEventRepo(ctx context.Context, slug string) error {
 	`, slug)
 	return err
 }
+
+// GetEventSaltBySlug returns the salt and is_private flag for an event by slug.
+func GetEventSaltBySlug(ctx context.Context, slug string) (string, bool, error) {
+	var salt string
+	var isPrivate bool
+	query := `
+		select coalesce(e.salt, ''), e.is_private
+		from public.events e
+		where e.slug = $1 and e.deleted_at is null
+	`
+	err := database.PgxPool.QueryRow(ctx, query, slug).Scan(&salt, &isPrivate)
+	return salt, isPrivate, err
+}
+
 
 

@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/strbagus/gof-gallery/internal/s3"
-	req "github.com/strbagus/gof-gallery/pkg/request"
+	"github.com/strbagus/gof-gallery/module/event"
 	res "github.com/strbagus/gof-gallery/pkg/response"
 
 	"github.com/go-playground/validator/v10"
@@ -18,17 +18,17 @@ import (
 
 // ListPhoto handles listing photos for a specific event slug.
 // @Summary List photos by event slug
-// @Description Get a paginated list of photos associated with an event slug. If the event is private, a valid access key (JWT) must be provided in the Authorization header.
+// @Description Get a paginated list of photos associated with an event slug. If the event is private, a valid token must be provided via ?token query parameter.
 // @Tags photos
 // @Accept json
 // @Produce json
 // @Param slug path string true "Event Slug"
-// @Param Authorization header string false "JWT access key (Bearer <token>)"
+// @Param token query string false "Access token for private events"
 // @Param page query int false "Page number" default(1)
 // @Param limit query int false "Number of items per page" default(10)
 // @Success 200 {object} response.JSONResponse{data=[]photo.Photo,metadata=response.Metadata} "Successfully retrieved photos"
 // @Failure 400 {object} response.JSONResponse "Bad request"
-// @Failure 401 {object} response.JSONResponse "Unauthorized"
+// @Failure 403 {object} response.JSONResponse "Forbidden"
 // @Failure 404 {object} response.JSONResponse "Event not found"
 // @Failure 500 {object} response.JSONResponse "Internal server error"
 // @Router /photos/{slug} [get]
@@ -38,46 +38,30 @@ func ListPhoto(c fiber.Ctx) error {
 		return res.Error(c, fiber.StatusBadRequest, "Slug event tidak boleh kosong", nil)
 	}
 
-	/* // Check if event is private and get salt
 	salt, isPrivate, err := event.GetEventSaltBySlug(c.Context(), slug)
 	if err != nil {
-		return res.Error(c, fiber.StatusNotFound, "Event tidak ditemukan", err.Error())
+		if errors.Is(err, pgx.ErrNoRows) {
+			return res.Error(c, fiber.StatusNotFound, "Event tidak ditemukan", err.Error())
+		}
+		return res.Error(c, fiber.StatusInternalServerError, "Terjadi kesalahan saat memeriksa event", err.Error())
 	}
 
-	if isPrivate {
-		authHeader := c.Get("Authorization")
-		tokenString := strings.TrimPrefix(authHeader, "Bearer ")
-
-		if tokenString == "" {
-			return res.Error(c, fiber.StatusUnauthorized, "Event ini privat, silakan masukkan access key", nil)
-		}
-
-		token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
-			if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
-				return nil, errors.New("Unexpected signing method")
-			}
-			return []byte(salt), nil
-		})
-
-		if err != nil || !token.Valid {
-			return res.Error(c, fiber.StatusUnauthorized, "Access key tidak valid", nil)
-		}
-
-		// Optionally check if the token belongs to this slug
-		if claims, ok := token.Claims.(jwt.MapClaims); ok {
-			if claims["slug"] != slug {
-				return res.Error(c, fiber.StatusUnauthorized, "Access key tidak valid untuk event ini", nil)
-			}
-		} else {
-			return res.Error(c, fiber.StatusUnauthorized, "Claims tidak valid", nil)
-		}
-	} */
-
-	f := new(req.Pagination)
+	f := new(ListPhotoRequest)
 
 	if err := c.Bind().Query(f); err != nil {
 		return res.Error(c, fiber.StatusBadRequest, "Format parameter salah", err.Error())
 	}
+
+	if isPrivate {
+		token := f.Token
+		if token == "" {
+			token = c.Query("token")
+		}
+		if token == "" || token != salt {
+			return res.Error(c, fiber.StatusForbidden, "Akses ditolak: token tidak valid atau tidak disertakan", nil)
+		}
+	}
+
 	wlColumn := [...]string{"id", "event_id", "filename", "created_at"}
 	f.SetDefaults("created_at", "desc")
 
@@ -89,7 +73,7 @@ func ListPhoto(c fiber.Ctx) error {
 		return res.Error(c, fiber.ErrBadRequest.Code, "Validasi parameter gagal", errors.New("Error:Field validation for 'OrderBy'. can't use column '"+f.OrderBy+"' as order by").Error())
 	}
 
-	list, meta, err := GetListPhoto(c.Context(), slug, f)
+	list, meta, err := GetListPhoto(c.Context(), slug, &f.Pagination)
 
 	if err != nil {
 		return res.Error(c, fiber.StatusInternalServerError, "Terjadi kesalahan saat melakukan query", err.Error())
