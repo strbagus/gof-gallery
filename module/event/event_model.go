@@ -12,7 +12,6 @@ type Event struct {
 	Date        *time.Time `json:"date" db:"date" validate:"omitempty"`
 	Description *string    `json:"description" db:"description" validate:"omitempty"`
 	IsPrivate   bool       `json:"is_private" db:"is_private"`
-	Salt        string     `json:"salt" db:"salt"`
 }
 
 type EventResponse struct {
@@ -21,6 +20,11 @@ type EventResponse struct {
 	TotalPhotos int       `json:"total_photos"`
 	Thumbnail   *string   `json:"thumbnail"`
 	Event
+}
+
+type EventWithSaltResponse struct {
+	EventResponse
+	Salt string `json:"salt" db:"salt"`
 }
 
 type EventDetailResponse struct {

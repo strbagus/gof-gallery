@@ -55,6 +55,49 @@ func ListEvent(c fiber.Ctx) error {
 	return res.Success(c, "Berhasil mendapatkan data", list, &meta)
 }
 
+// ListEventWithSalt handles the listing of events with salt for administrators.
+// @Summary List all events with salt (Admin)
+// @Description Get a paginated list of events including salt secrets for admin management.
+// @Tags events
+// @Accept json
+// @Produce json
+// @Param page query int false "Page number" default(1)
+// @Param limit query int false "Number of items per page" default(10)
+// @Param search query string false "Search by name or slug"
+// @Param order_by query string false "Column to order by" default(created_at)
+// @Param order_dir query string false "Order direction (asc/desc)" default(desc)
+// @Param is_private query int false "Filter by privacy (0 for public, 1 for private)"
+// @Success 200 {object} response.JSONResponse{data=[]event.EventWithSaltResponse,metadata=response.Metadata} "Successfully retrieved events with salt"
+// @Failure 400 {object} response.JSONResponse "Bad request"
+// @Failure 500 {object} response.JSONResponse "Internal server error"
+// @Security CookieAuth
+// @Router /events/with-salt [get]
+func ListEventWithSalt(c fiber.Ctx) error {
+	f := new(ListEventRequest)
+
+	if err := c.Bind().Query(f); err != nil {
+		return res.Error(c, fiber.StatusBadRequest, "Format parameter salah", err.Error())
+	}
+	wlColumn := [...]string{"id", "name", "slug", "created_at"}
+	f.SetDefaults("created_at", "desc")
+
+	validate := validator.New(validator.WithRequiredStructEnabled())
+	if err := validate.Struct(f); err != nil {
+		return res.Error(c, fiber.ErrBadRequest.Code, "Validasi parameter gagal", err.Error())
+	}
+	if !slices.Contains(wlColumn[:], f.OrderBy) {
+		return res.Error(c, fiber.ErrBadRequest.Code, "Validasi parameter gagal", errors.New("Error:Field validation for 'OrderBy'. can't use column '"+f.OrderBy+"' as order by").Error())
+	}
+
+	list, meta, err := GetListEventWithSalt(c.Context(), f)
+
+	if err != nil {
+		return res.Error(c, fiber.StatusInternalServerError, "Terjadi kesalahan saat melakukan query", err.Error())
+	}
+
+	return res.Success(c, "Berhasil mendapatkan data", list, &meta)
+}
+
 // AddEvent handles the creation of a new event.
 // @Summary Create a new event
 // @Description Create a new event with the provided details.
@@ -107,19 +150,27 @@ func GetEventDetail(c fiber.Ctx) error {
 		return res.Error(c, fiber.StatusBadRequest, "Slug event tidak boleh kosong", nil)
 	}
 
+	salt, isPrivate, err := GetEventSaltBySlug(c.Context(), slug)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return res.Error(c, fiber.StatusNotFound, "Event tidak ditemukan", err.Error())
+		}
+		return res.Error(c, fiber.StatusInternalServerError, "Terjadi kesalahan saat memeriksa data event", err.Error())
+	}
+
+	if isPrivate {
+		token := c.Query("token")
+		if token == "" || token != salt {
+			return res.Error(c, fiber.StatusForbidden, "Akses ditolak: token tidak valid atau tidak disertakan", nil)
+		}
+	}
+
 	item, err := GetEventBySlug(c.Context(), slug)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return res.Error(c, fiber.StatusNotFound, "Event tidak ditemukan", err.Error())
 		}
 		return res.Error(c, fiber.StatusInternalServerError, "Terjadi kesalahan saat mengambil data event", err.Error())
-	}
-
-	if item.IsPrivate {
-		token := c.Query("token")
-		if token == "" || token != item.Salt {
-			return res.Error(c, fiber.StatusForbidden, "Akses ditolak: token tidak valid atau tidak disertakan", nil)
-		}
 	}
 
 	return res.Success(c, "Berhasil mendapatkan data event", item, nil)

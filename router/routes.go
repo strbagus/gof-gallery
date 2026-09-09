@@ -3,6 +3,7 @@ package router
 import (
 	"os"
 
+	"github.com/strbagus/gof-gallery/module/auth"
 	"github.com/strbagus/gof-gallery/module/event"
 	"github.com/strbagus/gof-gallery/module/photo"
 
@@ -28,6 +29,7 @@ func RegisterRoutes(app *fiber.App) {
 	base.Get("/metrics", adaptor.HTTPHandler(promhttp.Handler()))
 
 	// Register Modules
+	auth.RegisterRoutes(base)
 	event.RegisterRoutes(base)
 	photo.RegisterRoutes(base)
 }
