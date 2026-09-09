@@ -1,8 +1,8 @@
 package event
 
 import (
-	"time"
 	req "github.com/strbagus/gof-gallery/pkg/request"
+	"time"
 )
 
 type Event struct {
@@ -12,6 +12,7 @@ type Event struct {
 	Date        *time.Time `json:"date" db:"date" validate:"omitempty"`
 	Description *string    `json:"description" db:"description" validate:"omitempty"`
 	IsPrivate   bool       `json:"is_private" db:"is_private"`
+	Salt        string     `json:"salt" db:"salt"`
 }
 
 type EventResponse struct {
@@ -62,5 +63,3 @@ type UpdateRequest struct {
 	Description *string    `json:"description" validate:"omitempty"`
 	IsPrivate   bool       `json:"is_private"`
 }
-
-

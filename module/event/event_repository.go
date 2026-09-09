@@ -41,6 +41,7 @@ func GetListEvent(ctx context.Context, param *ListEventRequest) ([]EventResponse
 			e.date,
 			e.description,
 			e.is_private,
+			e.salt,
 			(select count(*) from public.photos p where p.event_id = e.id) as total_photos,
 			(select p.preview from public.photos p where p.event_id = e.id order by p.created_at asc limit 1) as thumbnail
 		from
@@ -68,6 +69,7 @@ func GetListEvent(ctx context.Context, param *ListEventRequest) ([]EventResponse
 			&item.Date,
 			&item.Description,
 			&item.IsPrivate,
+			&item.Salt,
 			&item.TotalPhotos,
 			&item.Thumbnail,
 		); err != nil {
