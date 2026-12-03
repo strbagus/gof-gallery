@@ -8,17 +8,16 @@ import (
 func RegisterRoutes(router fiber.Router) {
 	app := router.Group("/events")
 
-	protected := app.Group("/", middleware.AdminMiddleware)
-	protected.Get("/with-salt", ListEventWithSalt)
-	protected.Post("/", AddEvent)
-	protected.Put("/:slug", UpdateEvent)
-	protected.Delete("/:slug", DeleteEvent)
+	app.Get("/", ListEvent)
+	app.Get("/with-salt", middleware.AdminMiddleware, ListEventWithSalt)
+	app.Get("/:slug", GetEventDetail)
 
-	token := protected.Group("/:slug/tokens")
+	app.Post("/", middleware.AdminMiddleware, AddEvent)
+	app.Put("/:slug", middleware.AdminMiddleware, UpdateEvent)
+	app.Delete("/:slug", middleware.AdminMiddleware, DeleteEvent)
+
+	token := app.Group("/:slug/tokens", middleware.AdminMiddleware)
 	token.Post("/", GenerateToken)
 	token.Get("/", ListTokens)
 	token.Delete("/:token", RevokeToken)
-
-	app.Get("/", ListEvent)
-	app.Get("/:slug", GetEventDetail)
 }

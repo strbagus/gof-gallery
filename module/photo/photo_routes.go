@@ -10,6 +10,5 @@ func RegisterRoutes(router fiber.Router) {
 	app.Get("/:slug", ListPhoto)
 	app.Get("/:slug/original/:preview", GetOriginalPhoto)
 
-	protected := app.Group("/", middleware.AdminMiddleware)
-	protected.Post("/", AddPhoto)
+	app.Post("/", middleware.AdminMiddleware, AddPhoto)
 }
