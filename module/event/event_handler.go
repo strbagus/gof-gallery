@@ -6,6 +6,7 @@ import (
 	"errors"
 	res "github.com/strbagus/gof-gallery/pkg/response"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-playground/validator/v10"
@@ -25,6 +26,7 @@ import (
 // @Param order_by query string false "Column to order by" default(created_at)
 // @Param order_dir query string false "Order direction (asc/desc)" default(desc)
 // @Param is_private query int false "Filter by privacy (0 for public, 1 for private)"
+// @Param tag query string false "Filter by tag"
 // @Success 200 {object} response.JSONResponse{data=[]event.EventResponse,metadata=response.Metadata} "Successfully retrieved events"
 // @Failure 400 {object} response.JSONResponse "Bad request"
 // @Failure 500 {object} response.JSONResponse "Internal server error"
@@ -67,6 +69,7 @@ func ListEvent(c fiber.Ctx) error {
 // @Param order_by query string false "Column to order by" default(created_at)
 // @Param order_dir query string false "Order direction (asc/desc)" default(desc)
 // @Param is_private query int false "Filter by privacy (0 for public, 1 for private)"
+// @Param tag query string false "Filter by tag"
 // @Success 200 {object} response.JSONResponse{data=[]event.EventWithSaltResponse,metadata=response.Metadata} "Successfully retrieved events with salt"
 // @Failure 400 {object} response.JSONResponse "Bad request"
 // @Failure 500 {object} response.JSONResponse "Internal server error"
@@ -116,6 +119,9 @@ func AddEvent(c fiber.Ctx) error {
 	if err := c.Bind().JSON(reqBody); err != nil {
 		return res.Error(c, fiber.StatusBadRequest, "Format body salah", err.Error())
 	}
+
+	reqBody.Tags = trimTags(reqBody.Tags)
+	reqBody.Camera = normalizeOptionalString(reqBody.Camera)
 
 	validate := validator.New(validator.WithRequiredStructEnabled())
 	if err := validate.Struct(reqBody); err != nil {
@@ -329,6 +335,9 @@ func UpdateEvent(c fiber.Ctx) error {
 		return res.Error(c, fiber.StatusBadRequest, "Format body salah", err.Error())
 	}
 
+	reqBody.Tags = trimTags(reqBody.Tags)
+	reqBody.Camera = normalizeOptionalString(reqBody.Camera)
+
 	validate := validator.New(validator.WithRequiredStructEnabled())
 	if err := validate.Struct(reqBody); err != nil {
 		return res.Error(c, fiber.ErrBadRequest.Code, "Validasi data gagal", err.Error())
@@ -374,6 +383,84 @@ func DeleteEvent(c fiber.Ctx) error {
 	}
 
 	return res.Success(c, "Berhasil menghapus event", nil, nil)
+}
+
+// SetEventThumbnail sets the thumbnail preview image for an event.
+// @Summary Set event thumbnail
+// @Description Set a photo preview filename belonging to the event as its thumbnail.
+// @Tags events
+// @Accept json
+// @Produce json
+// @Param slug path string true "Event Slug"
+// @Param request body event.SetThumbnailRequest true "Thumbnail payload"
+// @Success 200 {object} response.JSONResponse "Successfully updated event thumbnail"
+// @Failure 400 {object} response.JSONResponse "Bad request"
+// @Failure 404 {object} response.JSONResponse "Event or photo not found"
+// @Failure 500 {object} response.JSONResponse "Internal server error"
+// @Security CookieAuth
+// @Router /events/{slug}/thumbnail [patch]
+func SetEventThumbnail(c fiber.Ctx) error {
+	slug := c.Params("slug")
+	if slug == "" {
+		return res.Error(c, fiber.StatusBadRequest, "Slug event tidak boleh kosong", nil)
+	}
+
+	_, err := GetEventBySlug(c.Context(), slug)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return res.Error(c, fiber.StatusNotFound, "Event tidak ditemukan", err.Error())
+		}
+		return res.Error(c, fiber.StatusInternalServerError, "Gagal memverifikasi event", err.Error())
+	}
+
+	reqBody := new(SetThumbnailRequest)
+	if err := c.Bind().JSON(reqBody); err != nil {
+		return res.Error(c, fiber.StatusBadRequest, "Format body salah", err.Error())
+	}
+	reqBody.Thumbnail = strings.TrimSpace(reqBody.Thumbnail)
+
+	validate := validator.New(validator.WithRequiredStructEnabled())
+	if err := validate.Struct(reqBody); err != nil {
+		return res.Error(c, fiber.ErrBadRequest.Code, "Validasi data gagal", err.Error())
+	}
+
+	belongs, err := PhotoBelongsToEvent(c.Context(), slug, reqBody.Thumbnail)
+	if err != nil {
+		return res.Error(c, fiber.StatusInternalServerError, "Gagal memverifikasi foto", err.Error())
+	}
+	if !belongs {
+		return res.Error(c, fiber.StatusNotFound, "Foto tidak ditemukan pada event ini", nil)
+	}
+
+	if err := UpdateEventThumbnail(c.Context(), slug, reqBody.Thumbnail); err != nil {
+		return res.Error(c, fiber.StatusInternalServerError, "Gagal mengupdate thumbnail event", err.Error())
+	}
+
+	return res.Success(c, "Berhasil mengupdate thumbnail event", map[string]string{
+		"thumbnail": reqBody.Thumbnail,
+	}, nil)
+}
+
+func trimTags(tags []string) []string {
+	if tags == nil {
+		return []string{}
+	}
+	trimmed := make([]string, len(tags))
+	for i, t := range tags {
+		trimmed[i] = strings.TrimSpace(t)
+	}
+	return trimmed
+}
+
+func normalizeOptionalString(s *string) *string {
+	if s == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*s)
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
 }
 
 

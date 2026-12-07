@@ -3,21 +3,35 @@ package event
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/strbagus/gof-gallery/internal/database"
 	res "github.com/strbagus/gof-gallery/pkg/response"
 )
 
-func GetListEvent(ctx context.Context, param *ListEventRequest) ([]EventResponse, res.Metadata, error) {
-	result := make([]EventResponse, 0)
-	var meta res.Metadata
+func normalizeTags(tags []string) []string {
+	if len(tags) == 0 {
+		return []string{}
+	}
+	out := make([]string, 0, len(tags))
+	for _, t := range tags {
+		trimmed := strings.TrimSpace(t)
+		if trimmed != "" && !slices.Contains(out, trimmed) {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
 
+func buildListEventFilters(param *ListEventRequest) (string, []any) {
 	whereClause := ""
 	filterArgs := []any{}
 
 	if param.Search != "" {
-		whereClause += " and (e.name ilike $1 or e.slug ilike $1)"
+		placeholderIdx := len(filterArgs) + 1
+		whereClause += fmt.Sprintf(" and (e.name ilike $%d or e.slug ilike $%d)", placeholderIdx, placeholderIdx)
 		filterArgs = append(filterArgs, "%"+param.Search+"%")
 	}
 
@@ -27,6 +41,21 @@ func GetListEvent(ctx context.Context, param *ListEventRequest) ([]EventResponse
 		whereClause += fmt.Sprintf(" and e.is_private = $%d", placeholderIdx)
 		filterArgs = append(filterArgs, isPrivateVal)
 	}
+
+	if tag := strings.TrimSpace(param.Tag); tag != "" {
+		placeholderIdx := len(filterArgs) + 1
+		whereClause += fmt.Sprintf(" and e.tags @> ARRAY[$%d]::text[]", placeholderIdx)
+		filterArgs = append(filterArgs, tag)
+	}
+
+	return whereClause, filterArgs
+}
+
+func GetListEvent(ctx context.Context, param *ListEventRequest) ([]EventResponse, res.Metadata, error) {
+	result := make([]EventResponse, 0)
+	var meta res.Metadata
+
+	whereClause, filterArgs := buildListEventFilters(param)
 
 	limitIdx := len(filterArgs) + 1
 	offsetIdx := len(filterArgs) + 2
@@ -40,9 +69,11 @@ func GetListEvent(ctx context.Context, param *ListEventRequest) ([]EventResponse
 			e.location,
 			e.date,
 			e.description,
+			e.camera,
 			e.is_private,
+			coalesce(e.tags, '{}'),
 			(select count(*) from public.photos p where p.event_id = e.id) as total_photos,
-			(select p.preview from public.photos p where p.event_id = e.id order by p.created_at asc limit 1) as thumbnail
+			coalesce(e.thumbnail, (select p.preview from public.photos p where p.event_id = e.id order by p.created_at asc limit 1)) as thumbnail
 		from
 			public.events e
 		where e.deleted_at is null %s
@@ -67,11 +98,16 @@ func GetListEvent(ctx context.Context, param *ListEventRequest) ([]EventResponse
 			&item.Location,
 			&item.Date,
 			&item.Description,
+			&item.Camera,
 			&item.IsPrivate,
+			&item.Tags,
 			&item.TotalPhotos,
 			&item.Thumbnail,
 		); err != nil {
 			return nil, meta, err
+		}
+		if item.Tags == nil {
+			item.Tags = []string{}
 		}
 		result = append(result, item)
 	}
@@ -102,10 +138,11 @@ func GetListEvent(ctx context.Context, param *ListEventRequest) ([]EventResponse
 }
 
 func CreateEvent(ctx context.Context, req *CreateRequest) error {
+	tags := normalizeTags(req.Tags)
 	_, err := database.PgxPool.Exec(ctx, `
-		insert into public.events (name, slug, location, date, description, is_private, created_at)
-		values ($1, $2, $3, $4, $5, $6, now())
-	`, req.Name, req.Slug, req.Location, req.Date, req.Description, req.IsPrivate)
+		insert into public.events (name, slug, location, date, description, camera, is_private, tags, created_at)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, now())
+	`, req.Name, req.Slug, req.Location, req.Date, req.Description, req.Camera, req.IsPrivate, tags)
 
 	return err
 }
@@ -121,8 +158,11 @@ func GetEventBySlug(ctx context.Context, slug string) (EventDetailResponse, erro
 			e.location,
 			e.date,
 			e.description,
+			e.camera,
 			e.is_private,
-			(select count(*) from public.photos p where p.event_id = e.id) as total_photos
+			coalesce(e.tags, '{}'),
+			(select count(*) from public.photos p where p.event_id = e.id) as total_photos,
+			coalesce(e.thumbnail, (select p.preview from public.photos p where p.event_id = e.id order by p.created_at asc limit 1)) as thumbnail
 		from
 			public.events e
 		where e.slug = $1 and e.deleted_at is null
@@ -135,9 +175,15 @@ func GetEventBySlug(ctx context.Context, slug string) (EventDetailResponse, erro
 		&item.Location,
 		&item.Date,
 		&item.Description,
+		&item.Camera,
 		&item.IsPrivate,
+		&item.Tags,
 		&item.TotalPhotos,
+		&item.Thumbnail,
 	)
+	if item.Tags == nil {
+		item.Tags = []string{}
+	}
 	return item, err
 }
 
@@ -211,11 +257,12 @@ func DeleteEventAccessToken(ctx context.Context, token string) error {
 }
 
 func UpdateEventRepo(ctx context.Context, currentSlug string, req *UpdateRequest) error {
+	tags := normalizeTags(req.Tags)
 	_, err := database.PgxPool.Exec(ctx, `
 		update public.events
-		set name = $1, slug = $2, location = $3, date = $4, description = $5, is_private = $6
-		where slug = $7 and deleted_at is null
-	`, req.Name, req.Slug, req.Location, req.Date, req.Description, req.IsPrivate, currentSlug)
+		set name = $1, slug = $2, location = $3, date = $4, description = $5, camera = $6, is_private = $7, tags = $8
+		where slug = $9 and deleted_at is null
+	`, req.Name, req.Slug, req.Location, req.Date, req.Description, req.Camera, req.IsPrivate, tags, currentSlug)
 	return err
 }
 
@@ -225,6 +272,28 @@ func DeleteEventRepo(ctx context.Context, slug string) error {
 		set deleted_at = now()
 		where slug = $1 and deleted_at is null
 	`, slug)
+	return err
+}
+
+func PhotoBelongsToEvent(ctx context.Context, slug, preview string) (bool, error) {
+	var exists bool
+	err := database.PgxPool.QueryRow(ctx, `
+		select exists(
+			select 1
+			from public.photos p
+			join public.events e on e.id = p.event_id
+			where e.slug = $1 and e.deleted_at is null and p.preview = $2
+		)
+	`, slug, preview).Scan(&exists)
+	return exists, err
+}
+
+func UpdateEventThumbnail(ctx context.Context, slug, preview string) error {
+	_, err := database.PgxPool.Exec(ctx, `
+		update public.events
+		set thumbnail = $2
+		where slug = $1 and deleted_at is null
+	`, slug, preview)
 	return err
 }
 
@@ -245,20 +314,7 @@ func GetListEventWithSalt(ctx context.Context, param *ListEventRequest) ([]Event
 	result := make([]EventWithSaltResponse, 0)
 	var meta res.Metadata
 
-	whereClause := ""
-	filterArgs := []any{}
-
-	if param.Search != "" {
-		whereClause += " and (e.name ilike $1 or e.slug ilike $1)"
-		filterArgs = append(filterArgs, "%"+param.Search+"%")
-	}
-
-	if param.IsPrivate != nil {
-		isPrivateVal := *param.IsPrivate == 1
-		placeholderIdx := len(filterArgs) + 1
-		whereClause += fmt.Sprintf(" and e.is_private = $%d", placeholderIdx)
-		filterArgs = append(filterArgs, isPrivateVal)
-	}
+	whereClause, filterArgs := buildListEventFilters(param)
 
 	limitIdx := len(filterArgs) + 1
 	offsetIdx := len(filterArgs) + 2
@@ -272,10 +328,12 @@ func GetListEventWithSalt(ctx context.Context, param *ListEventRequest) ([]Event
 			e.location,
 			e.date,
 			e.description,
+			e.camera,
 			e.is_private,
+			coalesce(e.tags, '{}'),
 			coalesce(e.salt, ''),
 			(select count(*) from public.photos p where p.event_id = e.id) as total_photos,
-			(select p.preview from public.photos p where p.event_id = e.id order by p.created_at asc limit 1) as thumbnail
+			coalesce(e.thumbnail, (select p.preview from public.photos p where p.event_id = e.id order by p.created_at asc limit 1)) as thumbnail
 		from
 			public.events e
 		where e.deleted_at is null %s
@@ -300,12 +358,17 @@ func GetListEventWithSalt(ctx context.Context, param *ListEventRequest) ([]Event
 			&item.Location,
 			&item.Date,
 			&item.Description,
+			&item.Camera,
 			&item.IsPrivate,
+			&item.Tags,
 			&item.Salt,
 			&item.TotalPhotos,
 			&item.Thumbnail,
 		); err != nil {
 			return nil, meta, err
+		}
+		if item.Tags == nil {
+			item.Tags = []string{}
 		}
 		result = append(result, item)
 	}

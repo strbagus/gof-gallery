@@ -14,6 +14,7 @@ func RegisterRoutes(router fiber.Router) {
 
 	app.Post("/", middleware.AdminMiddleware, AddEvent)
 	app.Put("/:slug", middleware.AdminMiddleware, UpdateEvent)
+	app.Patch("/:slug/thumbnail", middleware.AdminMiddleware, SetEventThumbnail)
 	app.Delete("/:slug", middleware.AdminMiddleware, DeleteEvent)
 
 	token := app.Group("/:slug/tokens", middleware.AdminMiddleware)

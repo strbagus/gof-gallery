@@ -11,7 +11,9 @@ type Event struct {
 	Location    *string    `json:"location" db:"location" validate:"omitempty"`
 	Date        *time.Time `json:"date" db:"date" validate:"omitempty"`
 	Description *string    `json:"description" db:"description" validate:"omitempty"`
+	Camera      *string    `json:"camera" db:"camera" validate:"omitempty,max=255"`
 	IsPrivate   bool       `json:"is_private" db:"is_private"`
+	Tags        []string   `json:"tags" db:"tags" validate:"omitempty,dive,min=1,max=50"`
 }
 
 type EventResponse struct {
@@ -31,6 +33,7 @@ type EventDetailResponse struct {
 	ID          int       `json:"id" db:"id"`
 	CreatedAt   time.Time `json:"created_at" db:"created_at"`
 	TotalPhotos int       `json:"total_photos"`
+	Thumbnail   *string   `json:"thumbnail"`
 	Event
 }
 
@@ -44,7 +47,8 @@ type AccessKeyRequest struct {
 
 type ListEventRequest struct {
 	req.Pagination
-	IsPrivate *int `query:"is_private" validate:"omitempty,oneof=0 1"`
+	IsPrivate *int   `query:"is_private" validate:"omitempty,oneof=0 1"`
+	Tag       string `query:"tag" validate:"omitempty,max=50"`
 }
 
 type EventAccessToken struct {
@@ -65,5 +69,11 @@ type UpdateRequest struct {
 	Location    *string    `json:"location" validate:"omitempty"`
 	Date        *time.Time `json:"date" validate:"omitempty"`
 	Description *string    `json:"description" validate:"omitempty"`
+	Camera      *string    `json:"camera" validate:"omitempty,max=255"`
 	IsPrivate   bool       `json:"is_private"`
+	Tags        []string   `json:"tags" validate:"omitempty,dive,min=1,max=50"`
+}
+
+type SetThumbnailRequest struct {
+	Thumbnail string `json:"thumbnail" validate:"required,max=255"`
 }
