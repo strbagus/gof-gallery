@@ -1,6 +1,7 @@
 package s3
 
 import (
+	"context"
 	"log"
 	"net/url"
 	"os"
@@ -50,4 +51,12 @@ func InitS3() {
 
 	S3Client = client
 	log.Printf("Client RustFS (S3) berhasil diinisialisasi ke %s (Secure: %t)!", endpoint, useSSL)
+}
+
+// UploadFile uploads a local file to S3/RustFS at objectName.
+func UploadFile(ctx context.Context, objectName, filePath, contentType string) error {
+	_, err := S3Client.FPutObject(ctx, BucketName, objectName, filePath, minio.PutObjectOptions{
+		ContentType: contentType,
+	})
+	return err
 }

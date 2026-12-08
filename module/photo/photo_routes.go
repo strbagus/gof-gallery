@@ -11,4 +11,5 @@ func RegisterRoutes(router fiber.Router) {
 	app.Get("/:slug/original/:preview", GetOriginalPhoto)
 
 	app.Post("/", middleware.AdminMiddleware, AddPhoto)
+	app.Post("/upload", middleware.AdminMiddleware, UploadPhoto)
 }

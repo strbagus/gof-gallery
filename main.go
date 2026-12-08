@@ -51,7 +51,9 @@ func main() {
 
 	middleware.InitUniAuth()
 
-	app := fiber.New(fiber.Config{})
+	app := fiber.New(fiber.Config{
+		BodyLimit: 50 * 1024 * 1024,
+	})
 
 	app.Use(middleware.Prometheus)
 

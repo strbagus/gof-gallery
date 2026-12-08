@@ -70,7 +70,7 @@ func GetListPhoto(ctx context.Context, slug string, param *req.Pagination) ([]st
 
 func CreatePhoto(ctx context.Context, req *CreatePhotoReq) error {
 	var eventID int
-	err := database.PgxPool.QueryRow(ctx, "select id from public.events where slug = $1", req.EventSlug).Scan(&eventID)
+	err := database.PgxPool.QueryRow(ctx, "select id from public.events where slug = $1 and deleted_at is null", req.EventSlug).Scan(&eventID)
 	if err != nil {
 		return fmt.Errorf("event with slug %s not found: %w", req.EventSlug, err)
 	}

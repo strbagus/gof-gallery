@@ -3,8 +3,13 @@ package photo
 import (
 	"errors"
 	"fmt"
+	"mime"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -111,6 +116,117 @@ func AddPhoto(c fiber.Ctx) error {
 	}
 
 	return res.Success(c, "Berhasil menambahkan foto", nil, nil)
+}
+
+var allowedImageExts = []string{".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".tif", ".tiff"}
+
+// UploadPhoto handles multipart image upload, WebP preview generation via vips, S3 upload, and DB registration.
+// @Summary Upload and process a photo
+// @Description Upload an original image, generate lg (1600px), md (400px), and sm (20px) WebP previews using vips, upload all to S3, and save metadata.
+// @Tags photos
+// @Accept multipart/form-data
+// @Produce json
+// @Param event_slug formData string true "Event Slug"
+// @Param file formData file true "Image file"
+// @Success 200 {object} response.JSONResponse "Successfully uploaded photo"
+// @Failure 400 {object} response.JSONResponse "Bad request"
+// @Failure 404 {object} response.JSONResponse "Event not found"
+// @Failure 409 {object} response.JSONResponse "Duplicate photo filename"
+// @Failure 500 {object} response.JSONResponse "Internal server error"
+// @Security CookieAuth
+// @Router /photos/upload [post]
+func UploadPhoto(c fiber.Ctx) error {
+	eventSlug := strings.TrimSpace(c.FormValue("event_slug"))
+	if eventSlug == "" {
+		return res.Error(c, fiber.StatusBadRequest, "Slug event tidak boleh kosong", nil)
+	}
+
+	if _, _, err := event.GetEventSaltBySlug(c.Context(), eventSlug); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return res.Error(c, fiber.StatusNotFound, "Event tidak ditemukan", err.Error())
+		}
+		return res.Error(c, fiber.StatusInternalServerError, "Terjadi kesalahan saat memeriksa event", err.Error())
+	}
+
+	fileHeader, err := c.FormFile("file")
+	if err != nil || fileHeader == nil {
+		return res.Error(c, fiber.StatusBadRequest, "File foto wajib diunggah", nil)
+	}
+
+	filename := filepath.Base(strings.TrimSpace(fileHeader.Filename))
+	ext := strings.ToLower(filepath.Ext(filename))
+	if filename == "" || filename == "." || !slices.Contains(allowedImageExts, ext) {
+		return res.Error(c, fiber.StatusBadRequest, "Format file tidak didukung (gunakan jpg, jpeg, png, webp, heic, atau tiff)", nil)
+	}
+
+	if s3.S3Client == nil {
+		return res.Error(c, fiber.StatusInternalServerError, "S3 client tidak terinisialisasi", nil)
+	}
+
+	baseName := strings.TrimSuffix(filename, filepath.Ext(filename))
+	if baseName == "" {
+		return res.Error(c, fiber.StatusBadRequest, "Nama file tidak valid", nil)
+	}
+	previewName := baseName + ".webp"
+
+	tmpDir, err := os.MkdirTemp("", "photo-upload-*")
+	if err != nil {
+		return res.Error(c, fiber.StatusInternalServerError, "Gagal membuat direktori sementara", err.Error())
+	}
+	defer os.RemoveAll(tmpDir)
+
+	srcPath := filepath.Join(tmpDir, filename)
+	if err := c.SaveFile(fileHeader, srcPath); err != nil {
+		return res.Error(c, fiber.StatusInternalServerError, "Gagal menyimpan file sementara", err.Error())
+	}
+
+	origContentType := mime.TypeByExtension(ext)
+	if origContentType == "" {
+		origContentType = "application/octet-stream"
+	}
+
+	origObject := fmt.Sprintf("originals/%s/%s", eventSlug, filename)
+	if err := s3.UploadFile(c.Context(), origObject, srcPath, origContentType); err != nil {
+		return res.Error(c, fiber.StatusInternalServerError, "Gagal mengupload file original ke S3", err.Error())
+	}
+
+	variants := []struct {
+		prefix string
+		width  string
+	}{
+		{prefix: "lg_", width: "1600"},
+		{prefix: "md_", width: "400"},
+		{prefix: "sm_", width: "20"},
+	}
+
+	for _, v := range variants {
+		dstName := v.prefix + previewName
+		dstPath := filepath.Join(tmpDir, dstName)
+		cmd := exec.CommandContext(c.Context(), "vips", "thumbnail", srcPath, dstPath, v.width)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return res.Error(c, fiber.StatusInternalServerError, fmt.Sprintf("Gagal memproses thumbnail %s", v.prefix), string(out))
+		}
+		previewObject := fmt.Sprintf("previews/%s/%s", eventSlug, dstName)
+		if err := s3.UploadFile(c.Context(), previewObject, dstPath, "image/webp"); err != nil {
+			return res.Error(c, fiber.StatusInternalServerError, fmt.Sprintf("Gagal mengupload preview %s ke S3", v.prefix), err.Error())
+		}
+	}
+
+	if err := CreatePhoto(c.Context(), &CreatePhotoReq{
+		EventSlug: eventSlug,
+		Filename:  filename,
+		Preview:   previewName,
+	}); err != nil {
+		if strings.Contains(err.Error(), "23505") || strings.Contains(strings.ToLower(err.Error()), "duplicate") {
+			return res.Error(c, fiber.StatusConflict, "Foto dengan nama file ini sudah ada di event", err.Error())
+		}
+		return res.Error(c, fiber.StatusInternalServerError, "Gagal menyimpan metadata foto", err.Error())
+	}
+
+	return res.Success(c, "Berhasil mengupload foto", fiber.Map{
+		"filename": filename,
+		"preview":  previewName,
+	}, nil)
 }
 
 // GetOriginalPhoto handles generating a temporary S3 presigned URL for an original photo.

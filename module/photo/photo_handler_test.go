@@ -1,0 +1,198 @@
+package photo_test
+
+import (
+	"bytes"
+	"context"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+
+	"github.com/gofiber/fiber/v3"
+	"github.com/joho/godotenv"
+	"github.com/strbagus/gof-gallery/internal/database"
+	"github.com/strbagus/gof-gallery/module/photo"
+)
+
+func TestListPhotoPrivateTokenValidation(t *testing.T) {
+	_ = godotenv.Load("../../.env")
+	os.Setenv("APP_ENV", "development")
+
+	database.InitPostgres()
+	defer database.ClosePostgres()
+
+	ctx := context.Background()
+
+	privateSlug := "test-photo-private-slug"
+	publicSlug := "test-photo-public-slug"
+	nonExistentSlug := "test-photo-non-existent-slug"
+	expectedSalt := "photosalt123"
+
+	// Cleanup any previous data
+	_, _ = database.PgxPool.Exec(ctx, "DELETE FROM public.photos WHERE event_slug IN ($1, $2)", privateSlug, publicSlug)
+	_, _ = database.PgxPool.Exec(ctx, "DELETE FROM public.events WHERE slug IN ($1, $2)", privateSlug, publicSlug)
+
+	// Create test events
+	var privateEventID int
+	err := database.PgxPool.QueryRow(ctx, `
+		INSERT INTO public.events (name, slug, is_private, salt, created_at)
+		VALUES ($1, $2, $3, $4, now())
+		RETURNING id
+	`, "Private Photo Event", privateSlug, true, expectedSalt).Scan(&privateEventID)
+	if err != nil {
+		t.Fatalf("Failed to insert private test event: %v", err)
+	}
+
+	var publicEventID int
+	err = database.PgxPool.QueryRow(ctx, `
+		INSERT INTO public.events (name, slug, is_private, salt, created_at)
+		VALUES ($1, $2, $3, $4, now())
+		RETURNING id
+	`, "Public Photo Event", publicSlug, false, "anysalt").Scan(&publicEventID)
+	if err != nil {
+		t.Fatalf("Failed to insert public test event: %v", err)
+	}
+
+	// Insert test photos
+	_, err = database.PgxPool.Exec(ctx, `
+		INSERT INTO public.photos (event_id, event_slug, filename, preview, created_at)
+		VALUES ($1, $2, $3, $4, now())
+	`, privateEventID, privateSlug, "private_orig.jpg", "private_preview.jpg")
+	if err != nil {
+		t.Fatalf("Failed to insert photo for private event: %v", err)
+	}
+
+	_, err = database.PgxPool.Exec(ctx, `
+		INSERT INTO public.photos (event_id, event_slug, filename, preview, created_at)
+		VALUES ($1, $2, $3, $4, now())
+	`, publicEventID, publicSlug, "public_orig.jpg", "public_preview.jpg")
+	if err != nil {
+		t.Fatalf("Failed to insert photo for public event: %v", err)
+	}
+
+	defer func() {
+		_, _ = database.PgxPool.Exec(ctx, "DELETE FROM public.photos WHERE event_slug IN ($1, $2)", privateSlug, publicSlug)
+		_, _ = database.PgxPool.Exec(ctx, "DELETE FROM public.events WHERE slug IN ($1, $2)", privateSlug, publicSlug)
+	}()
+
+	app := fiber.New()
+	photo.RegisterRoutes(app)
+
+	// Case 1: Public event without token -> 200 OK
+	reqPub := httptest.NewRequest("GET", "/photos/"+publicSlug, nil)
+	respPub, err := app.Test(reqPub)
+	if err != nil {
+		t.Fatalf("Public event GET request failed: %v", err)
+	}
+	if respPub.StatusCode != http.StatusOK {
+		t.Errorf("Expected status 200 for public event photos, got %d", respPub.StatusCode)
+	}
+
+	// Case 2: Private event without token -> 403 Forbidden
+	reqPrivNoToken := httptest.NewRequest("GET", "/photos/"+privateSlug, nil)
+	respPrivNoToken, err := app.Test(reqPrivNoToken)
+	if err != nil {
+		t.Fatalf("Private event without token request failed: %v", err)
+	}
+	if respPrivNoToken.StatusCode != http.StatusForbidden {
+		t.Errorf("Expected status 403 for private event photos without token, got %d", respPrivNoToken.StatusCode)
+	}
+
+	// Case 3: Private event with wrong token -> 403 Forbidden
+	reqPrivWrongToken := httptest.NewRequest("GET", "/photos/"+privateSlug+"?token=wrongsalt", nil)
+	respPrivWrongToken, err := app.Test(reqPrivWrongToken)
+	if err != nil {
+		t.Fatalf("Private event with wrong token request failed: %v", err)
+	}
+	if respPrivWrongToken.StatusCode != http.StatusForbidden {
+		t.Errorf("Expected status 403 for private event photos with wrong token, got %d", respPrivWrongToken.StatusCode)
+	}
+
+	// Case 4: Private event with matching token -> 200 OK
+	reqPrivCorrectToken := httptest.NewRequest("GET", "/photos/"+privateSlug+"?token="+expectedSalt, nil)
+	respPrivCorrectToken, err := app.Test(reqPrivCorrectToken)
+	if err != nil {
+		t.Fatalf("Private event with matching token request failed: %v", err)
+	}
+	if respPrivCorrectToken.StatusCode != http.StatusOK {
+		t.Errorf("Expected status 200 for private event photos with valid token, got %d", respPrivCorrectToken.StatusCode)
+	}
+
+	// Case 5: Non-existent event slug -> 404 Not Found
+	reqNotFound := httptest.NewRequest("GET", "/photos/"+nonExistentSlug, nil)
+	respNotFound, err := app.Test(reqNotFound)
+	if err != nil {
+		t.Fatalf("Non-existent event GET request failed: %v", err)
+	}
+	if respNotFound.StatusCode != http.StatusNotFound {
+		t.Errorf("Expected status 404 for non-existent event, got %d", respNotFound.StatusCode)
+	}
+}
+
+func TestUploadPhotoValidation(t *testing.T) {
+	_ = godotenv.Load("../../.env")
+	os.Setenv("APP_ENV", "development")
+
+	database.InitPostgres()
+	defer database.ClosePostgres()
+
+	ctx := context.Background()
+	slug := "test-upload-validation-slug"
+	_, _ = database.PgxPool.Exec(ctx, "DELETE FROM public.events WHERE slug = $1", slug)
+	_, err := database.PgxPool.Exec(ctx, `
+		INSERT INTO public.events (name, slug, is_private, created_at)
+		VALUES ($1, $2, false, now())
+	`, "Upload Validation Event", slug)
+	if err != nil {
+		t.Fatalf("Failed to insert test event: %v", err)
+	}
+	defer func() {
+		_, _ = database.PgxPool.Exec(ctx, "DELETE FROM public.events WHERE slug = $1", slug)
+	}()
+
+	app := fiber.New()
+	photo.RegisterRoutes(app)
+
+	// 1. Missing event_slug -> 400
+	reqNoSlug := httptest.NewRequest("POST", "/photos/upload", nil)
+	respNoSlug, err := app.Test(reqNoSlug)
+	if err != nil {
+		t.Fatalf("Request failed: %v", err)
+	}
+	if respNoSlug.StatusCode != http.StatusBadRequest {
+		t.Errorf("Expected 400 for missing event_slug, got %d", respNoSlug.StatusCode)
+	}
+
+	// 2. Non-existent event -> 404
+	var body2 bytes.Buffer
+	w2 := multipart.NewWriter(&body2)
+	_ = w2.WriteField("event_slug", "does-not-exist-event-slug")
+	_ = w2.Close()
+	req404 := httptest.NewRequest("POST", "/photos/upload", &body2)
+	req404.Header.Set("Content-Type", w2.FormDataContentType())
+	resp404, err := app.Test(req404)
+	if err != nil {
+		t.Fatalf("Request failed: %v", err)
+	}
+	if resp404.StatusCode != http.StatusNotFound {
+		t.Errorf("Expected 404 for non-existent event, got %d", resp404.StatusCode)
+	}
+
+	// 3. Unsupported extension (.txt) -> 400
+	var body3 bytes.Buffer
+	w3 := multipart.NewWriter(&body3)
+	_ = w3.WriteField("event_slug", slug)
+	part, _ := w3.CreateFormFile("file", "notes.txt")
+	_, _ = part.Write([]byte("not an image"))
+	_ = w3.Close()
+	reqExt := httptest.NewRequest("POST", "/photos/upload", &body3)
+	reqExt.Header.Set("Content-Type", w3.FormDataContentType())
+	respExt, err := app.Test(reqExt)
+	if err != nil {
+		t.Fatalf("Request failed: %v", err)
+	}
+	if respExt.StatusCode != http.StatusBadRequest {
+		t.Errorf("Expected 400 for unsupported file extension, got %d", respExt.StatusCode)
+	}
+}
