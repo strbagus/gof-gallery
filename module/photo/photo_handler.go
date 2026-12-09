@@ -3,6 +3,7 @@ package photo
 import (
 	"errors"
 	"fmt"
+	"log"
 	"mime"
 	"net/url"
 	"os"
@@ -331,5 +332,55 @@ func GetOriginalPhoto(c fiber.Ctx) error {
 		"url":      presignedURL.String(),
 		"filename": fmt.Sprintf("%s_%s", photo.EventSlug, photo.Filename),
 	}, nil)
+}
+
+// DeletePhoto removes a photo from the database, clears matching event thumbnail, and deletes its S3 objects.
+// @Summary Delete a photo
+// @Description Delete a photo by event slug and preview filename, clearing event thumbnail if matched and removing S3 original/preview objects.
+// @Tags photos
+// @Accept json
+// @Produce json
+// @Param slug path string true "Event Slug"
+// @Param preview path string true "Preview Filename"
+// @Success 200 {object} response.JSONResponse "Successfully deleted photo"
+// @Failure 400 {object} response.JSONResponse "Bad request"
+// @Failure 404 {object} response.JSONResponse "Photo not found"
+// @Failure 500 {object} response.JSONResponse "Internal server error"
+// @Security CookieAuth
+// @Router /photos/{slug}/{preview} [delete]
+func DeletePhoto(c fiber.Ctx) error {
+	slug := c.Params("slug")
+	preview := c.Params("preview")
+
+	if slug == "" {
+		return res.Error(c, fiber.StatusBadRequest, "Slug event tidak boleh kosong", nil)
+	}
+	if preview == "" {
+		return res.Error(c, fiber.StatusBadRequest, "Preview tidak boleh kosong", nil)
+	}
+
+	deleted, err := DeletePhotoBySlugAndPreview(c.Context(), slug, preview)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return res.Error(c, fiber.StatusNotFound, "Foto tidak ditemukan", err.Error())
+		}
+		return res.Error(c, fiber.StatusInternalServerError, "Gagal menghapus foto", err.Error())
+	}
+
+	if s3.S3Client != nil {
+		objects := []string{
+			fmt.Sprintf("originals/%s/%s", deleted.EventSlug, deleted.Filename),
+			fmt.Sprintf("previews/%s/lg_%s", deleted.EventSlug, deleted.Preview),
+			fmt.Sprintf("previews/%s/md_%s", deleted.EventSlug, deleted.Preview),
+			fmt.Sprintf("previews/%s/sm_%s", deleted.EventSlug, deleted.Preview),
+		}
+		for _, obj := range objects {
+			if err := s3.DeleteFile(c.Context(), obj); err != nil {
+				log.Printf("Peringatan: gagal menghapus objek S3 %s: %v", obj, err)
+			}
+		}
+	}
+
+	return res.Success(c, "Berhasil menghapus foto", nil, nil)
 }
 

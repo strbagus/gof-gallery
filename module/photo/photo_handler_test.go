@@ -249,3 +249,80 @@ func TestUploadPhotoValidation(t *testing.T) {
 		t.Errorf("Expected 400 for unsupported file extension, got %d", respExt.StatusCode)
 	}
 }
+
+func TestDeletePhoto(t *testing.T) {
+	_ = godotenv.Load("../../.env")
+	os.Setenv("APP_ENV", "development")
+
+	database.InitPostgres()
+	defer database.ClosePostgres()
+
+	ctx := context.Background()
+	slug := "test-delete-photo-slug"
+	preview := "delete_preview.webp"
+
+	_, _ = database.PgxPool.Exec(ctx, "DELETE FROM public.photos WHERE event_slug = $1", slug)
+	_, _ = database.PgxPool.Exec(ctx, "DELETE FROM public.events WHERE slug = $1", slug)
+
+	var eventID int
+	err := database.PgxPool.QueryRow(ctx, `
+		INSERT INTO public.events (name, slug, is_private, thumbnail, created_at)
+		VALUES ($1, $2, false, $3, now())
+		RETURNING id
+	`, "Delete Photo Event", slug, preview).Scan(&eventID)
+	if err != nil {
+		t.Fatalf("Failed to insert test event: %v", err)
+	}
+
+	_, err = database.PgxPool.Exec(ctx, `
+		INSERT INTO public.photos (event_id, event_slug, filename, preview, created_at)
+		VALUES ($1, $2, $3, $4, now())
+	`, eventID, slug, "delete_orig.jpg", preview)
+	if err != nil {
+		t.Fatalf("Failed to insert test photo: %v", err)
+	}
+
+	defer func() {
+		_, _ = database.PgxPool.Exec(ctx, "DELETE FROM public.photos WHERE event_slug = $1", slug)
+		_, _ = database.PgxPool.Exec(ctx, "DELETE FROM public.events WHERE slug = $1", slug)
+	}()
+
+	app := fiber.New()
+	photo.RegisterRoutes(app)
+
+	// Case 1: Delete existing photo -> 200 OK and clear matching thumbnail
+	reqDel := httptest.NewRequest("DELETE", "/photos/"+slug+"/"+preview, nil)
+	respDel, err := app.Test(reqDel)
+	if err != nil {
+		t.Fatalf("DELETE photo request failed: %v", err)
+	}
+	if respDel.StatusCode != http.StatusOK {
+		t.Errorf("Expected status 200 when deleting photo, got %d", respDel.StatusCode)
+	}
+
+	var count int
+	if err := database.PgxPool.QueryRow(ctx, "SELECT count(*) FROM public.photos WHERE event_slug = $1 AND preview = $2", slug, preview).Scan(&count); err != nil {
+		t.Fatalf("Failed to verify photo deletion: %v", err)
+	}
+	if count != 0 {
+		t.Errorf("Expected photo count 0 after delete, got %d", count)
+	}
+
+	var thumb *string
+	if err := database.PgxPool.QueryRow(ctx, "SELECT thumbnail FROM public.events WHERE id = $1", eventID).Scan(&thumb); err != nil {
+		t.Fatalf("Failed to verify event thumbnail reset: %v", err)
+	}
+	if thumb != nil {
+		t.Errorf("Expected event thumbnail to be NULL after deleting thumbnail photo, got %q", *thumb)
+	}
+
+	// Case 2: Delete non-existent photo -> 404 Not Found
+	reqNotFound := httptest.NewRequest("DELETE", "/photos/"+slug+"/nonexistent.webp", nil)
+	respNotFound, err := app.Test(reqNotFound)
+	if err != nil {
+		t.Fatalf("DELETE non-existent photo request failed: %v", err)
+	}
+	if respNotFound.StatusCode != http.StatusNotFound {
+		t.Errorf("Expected status 404 when deleting non-existent photo, got %d", respNotFound.StatusCode)
+	}
+}

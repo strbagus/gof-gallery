@@ -107,3 +107,43 @@ func GetPhotoBySlugAndPreview(ctx context.Context, slug string, preview string) 
 	return &item, nil
 }
 
+// DeletePhotoBySlugAndPreview removes a photo record and clears the event's thumbnail if it matched.
+func DeletePhotoBySlugAndPreview(ctx context.Context, slug, preview string) (*Photo, error) {
+	tx, err := database.PgxPool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	var deleted Photo
+	deleteQuery := `
+		delete from public.photos
+		where event_slug = $1 and preview = $2
+		returning id, event_id, event_slug, filename, preview
+	`
+	err = tx.QueryRow(ctx, deleteQuery, slug, preview).Scan(
+		&deleted.ID,
+		&deleted.EventID,
+		&deleted.EventSlug,
+		&deleted.Filename,
+		&deleted.Preview,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	_, err = tx.Exec(ctx, `
+		update public.events
+		set thumbnail = null
+		where slug = $1 and thumbnail = $2 and deleted_at is null
+	`, slug, preview)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &deleted, nil
+}
+

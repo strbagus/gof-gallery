@@ -60,3 +60,8 @@ func UploadFile(ctx context.Context, objectName, filePath, contentType string) e
 	})
 	return err
 }
+
+// DeleteFile removes an object from S3/RustFS at objectName.
+func DeleteFile(ctx context.Context, objectName string) error {
+	return S3Client.RemoveObject(ctx, BucketName, objectName, minio.RemoveObjectOptions{})
+}
