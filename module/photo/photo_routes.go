@@ -7,6 +7,7 @@ import (
 
 func RegisterRoutes(router fiber.Router) {
 	app := router.Group("/photos")
+	app.Get("/admin/:slug", middleware.AdminMiddleware, AdminListPhoto)
 	app.Get("/:slug", ListPhoto)
 	app.Get("/:slug/original/:preview", GetOriginalPhoto)
 

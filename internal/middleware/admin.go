@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/golang-jwt/jwt/v5"
 	uniauthclient "github.com/strbagus/gof-gallery/uniauth-client"
 )
 
@@ -50,4 +51,26 @@ func AdminMiddleware(c fiber.Ctx) error {
 	// Delegate verification to the UniAuth fiber middleware.
 	handler := uniauthclient.NewFiberMiddleware(UniAuthClient)
 	return handler(c)
+}
+
+// IsAdminRequest reports whether the current request carries a valid UniAuth access token.
+func IsAdminRequest(c fiber.Ctx) bool {
+	if UniAuthClient == nil {
+		return false
+	}
+
+	tokenStr := c.Cookies("access_token")
+	if tokenStr == "" {
+		authHeader := c.Get("Authorization")
+		if strings.HasPrefix(authHeader, "Bearer ") {
+			tokenStr = strings.TrimPrefix(authHeader, "Bearer ")
+		}
+	}
+	if tokenStr == "" {
+		return false
+	}
+
+	claims := &uniauthclient.UniAuthClaims{}
+	token, err := jwt.ParseWithClaims(tokenStr, claims, UniAuthClient.Keyfunc)
+	return err == nil && token.Valid && claims.TokenType == "access"
 }

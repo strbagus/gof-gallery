@@ -71,6 +71,18 @@ func TestListPhotoPrivateTokenValidation(t *testing.T) {
 		t.Fatalf("Failed to insert photo for public event: %v", err)
 	}
 
+	// Insert active, expired, and no-expiry access tokens for private event
+	activeToken := "active-event-access-token-123"
+	expiredToken := "expired-event-access-token-123"
+	noExpiryToken := "no-expiry-event-access-token-123"
+	_, err = database.PgxPool.Exec(ctx, `
+		INSERT INTO public.event_access_tokens (token, event_id, expires_at)
+		VALUES ($1, $2, now() + interval '1 day'), ($3, $2, now() - interval '1 day'), ($4, $2, NULL)
+	`, activeToken, privateEventID, expiredToken, noExpiryToken)
+	if err != nil {
+		t.Fatalf("Failed to insert test access tokens: %v", err)
+	}
+
 	defer func() {
 		_, _ = database.PgxPool.Exec(ctx, "DELETE FROM public.photos WHERE event_slug IN ($1, $2)", privateSlug, publicSlug)
 		_, _ = database.PgxPool.Exec(ctx, "DELETE FROM public.events WHERE slug IN ($1, $2)", privateSlug, publicSlug)
@@ -99,27 +111,47 @@ func TestListPhotoPrivateTokenValidation(t *testing.T) {
 		t.Errorf("Expected status 403 for private event photos without token, got %d", respPrivNoToken.StatusCode)
 	}
 
-	// Case 3: Private event with wrong token -> 403 Forbidden
-	reqPrivWrongToken := httptest.NewRequest("GET", "/photos/"+privateSlug+"?token=wrongsalt", nil)
-	respPrivWrongToken, err := app.Test(reqPrivWrongToken)
+	// Case 3: Private event with event salt (no longer accepted for guest access) -> 403 Forbidden
+	reqPrivSaltToken := httptest.NewRequest("GET", "/photos/"+privateSlug+"?token="+expectedSalt, nil)
+	respPrivSaltToken, err := app.Test(reqPrivSaltToken)
 	if err != nil {
-		t.Fatalf("Private event with wrong token request failed: %v", err)
+		t.Fatalf("Private event with salt token request failed: %v", err)
 	}
-	if respPrivWrongToken.StatusCode != http.StatusForbidden {
-		t.Errorf("Expected status 403 for private event photos with wrong token, got %d", respPrivWrongToken.StatusCode)
+	if respPrivSaltToken.StatusCode != http.StatusForbidden {
+		t.Errorf("Expected status 403 for private event photos with salt token, got %d", respPrivSaltToken.StatusCode)
 	}
 
-	// Case 4: Private event with matching token -> 200 OK
-	reqPrivCorrectToken := httptest.NewRequest("GET", "/photos/"+privateSlug+"?token="+expectedSalt, nil)
-	respPrivCorrectToken, err := app.Test(reqPrivCorrectToken)
+	// Case 4: Private event with expired access token -> 403 Forbidden
+	reqPrivExpiredToken := httptest.NewRequest("GET", "/photos/"+privateSlug+"?token="+expiredToken, nil)
+	respPrivExpiredToken, err := app.Test(reqPrivExpiredToken)
 	if err != nil {
-		t.Fatalf("Private event with matching token request failed: %v", err)
+		t.Fatalf("Private event with expired token request failed: %v", err)
 	}
-	if respPrivCorrectToken.StatusCode != http.StatusOK {
-		t.Errorf("Expected status 200 for private event photos with valid token, got %d", respPrivCorrectToken.StatusCode)
+	if respPrivExpiredToken.StatusCode != http.StatusForbidden {
+		t.Errorf("Expected status 403 for private event photos with expired token, got %d", respPrivExpiredToken.StatusCode)
 	}
 
-	// Case 5: Non-existent event slug -> 404 Not Found
+	// Case 5: Private event with active access token -> 200 OK
+	reqPrivValidToken := httptest.NewRequest("GET", "/photos/"+privateSlug+"?token="+activeToken, nil)
+	respPrivValidToken, err := app.Test(reqPrivValidToken)
+	if err != nil {
+		t.Fatalf("Private event with valid access token request failed: %v", err)
+	}
+	if respPrivValidToken.StatusCode != http.StatusOK {
+		t.Errorf("Expected status 200 for private event photos with valid access token, got %d", respPrivValidToken.StatusCode)
+	}
+
+	// Case 5b: Private event with no-expiry (expires_at IS NULL) access token -> 200 OK
+	reqPrivNoExpiryToken := httptest.NewRequest("GET", "/photos/"+privateSlug+"?token="+noExpiryToken, nil)
+	respPrivNoExpiryToken, err := app.Test(reqPrivNoExpiryToken)
+	if err != nil {
+		t.Fatalf("Private event with no-expiry access token request failed: %v", err)
+	}
+	if respPrivNoExpiryToken.StatusCode != http.StatusOK {
+		t.Errorf("Expected status 200 for private event photos with no-expiry access token, got %d", respPrivNoExpiryToken.StatusCode)
+	}
+
+	// Case 6: Non-existent event slug -> 404 Not Found
 	reqNotFound := httptest.NewRequest("GET", "/photos/"+nonExistentSlug, nil)
 	respNotFound, err := app.Test(reqNotFound)
 	if err != nil {
@@ -127,6 +159,26 @@ func TestListPhotoPrivateTokenValidation(t *testing.T) {
 	}
 	if respNotFound.StatusCode != http.StatusNotFound {
 		t.Errorf("Expected status 404 for non-existent event, got %d", respNotFound.StatusCode)
+	}
+
+	// Case 7: Original photo on private event without token -> 403 Forbidden
+	reqOrigNoToken := httptest.NewRequest("GET", "/photos/"+privateSlug+"/original/private_preview.jpg", nil)
+	respOrigNoToken, err := app.Test(reqOrigNoToken)
+	if err != nil {
+		t.Fatalf("Private event original photo without token request failed: %v", err)
+	}
+	if respOrigNoToken.StatusCode != http.StatusForbidden {
+		t.Errorf("Expected status 403 for private original photo without token, got %d", respOrigNoToken.StatusCode)
+	}
+
+	// Case 8: Admin photo endpoint on private event without guest token -> 200 OK (in dev bypass)
+	reqAdminPriv := httptest.NewRequest("GET", "/photos/admin/"+privateSlug, nil)
+	respAdminPriv, err := app.Test(reqAdminPriv)
+	if err != nil {
+		t.Fatalf("Admin private event GET request failed: %v", err)
+	}
+	if respAdminPriv.StatusCode != http.StatusOK {
+		t.Errorf("Expected status 200 for admin private event photos without guest token, got %d", respAdminPriv.StatusCode)
 	}
 }
 
@@ -147,6 +199,7 @@ func TestUploadPhotoValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to insert test event: %v", err)
 	}
+
 	defer func() {
 		_, _ = database.PgxPool.Exec(ctx, "DELETE FROM public.events WHERE slug = $1", slug)
 	}()

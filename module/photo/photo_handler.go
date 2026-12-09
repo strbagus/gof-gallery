@@ -21,6 +21,77 @@ import (
 	"github.com/gofiber/fiber/v3"
 )
 
+func authorizeEventPhotos(c fiber.Ctx, slug, token string) (bool, error) {
+	isPrivate, allowed, err := event.VerifyEventAccess(c.Context(), slug, token)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, res.Error(c, fiber.StatusNotFound, "Event tidak ditemukan", err.Error())
+		}
+		return false, res.Error(c, fiber.StatusInternalServerError, "Terjadi kesalahan saat memeriksa event", err.Error())
+	}
+
+	if isPrivate && !allowed {
+		return false, res.Error(c, fiber.StatusForbidden, "Akses ditolak: token tidak valid, kedaluwarsa, atau tidak disertakan", nil)
+	}
+	return true, nil
+}
+
+func listEventPhotos(c fiber.Ctx, slug string, f *ListPhotoRequest) error {
+	wlColumn := [...]string{"id", "event_id", "filename", "created_at"}
+	f.SetDefaults("created_at", "desc")
+
+	validate := validator.New(validator.WithRequiredStructEnabled())
+	if err := validate.Struct(f); err != nil {
+		return res.Error(c, fiber.ErrBadRequest.Code, "Validasi parameter gagal", err.Error())
+	}
+	if !slices.Contains(wlColumn[:], f.OrderBy) {
+		return res.Error(c, fiber.ErrBadRequest.Code, "Validasi parameter gagal", errors.New("Error:Field validation for 'OrderBy'. can't use column '"+f.OrderBy+"' as order by").Error())
+	}
+
+	list, meta, err := GetListPhoto(c.Context(), slug, &f.Pagination)
+	if err != nil {
+		return res.Error(c, fiber.StatusInternalServerError, "Terjadi kesalahan saat melakukan query", err.Error())
+	}
+
+	return res.Success(c, "Berhasil mendapatkan data", list, &meta)
+}
+
+// AdminListPhoto handles listing photos for any event (including private) for authenticated admins.
+// @Summary List photos by event slug (Admin)
+// @Description Get a paginated list of photos associated with an event slug without requiring a guest access token.
+// @Tags photos
+// @Accept json
+// @Produce json
+// @Param slug path string true "Event Slug"
+// @Param page query int false "Page number" default(1)
+// @Param limit query int false "Number of items per page" default(10)
+// @Success 200 {object} response.JSONResponse{data=[]photo.Photo,metadata=response.Metadata} "Successfully retrieved photos"
+// @Failure 400 {object} response.JSONResponse "Bad request"
+// @Failure 404 {object} response.JSONResponse "Event not found"
+// @Failure 500 {object} response.JSONResponse "Internal server error"
+// @Security CookieAuth
+// @Router /photos/admin/{slug} [get]
+func AdminListPhoto(c fiber.Ctx) error {
+	slug := c.Params("slug")
+	if slug == "" {
+		return res.Error(c, fiber.StatusBadRequest, "Slug event tidak boleh kosong", nil)
+	}
+
+	if _, _, err := event.GetEventSaltBySlug(c.Context(), slug); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return res.Error(c, fiber.StatusNotFound, "Event tidak ditemukan", err.Error())
+		}
+		return res.Error(c, fiber.StatusInternalServerError, "Terjadi kesalahan saat memeriksa event", err.Error())
+	}
+
+	f := new(ListPhotoRequest)
+	if err := c.Bind().Query(f); err != nil {
+		return res.Error(c, fiber.StatusBadRequest, "Format parameter salah", err.Error())
+	}
+
+	return listEventPhotos(c, slug, f)
+}
+
 // ListPhoto handles listing photos for a specific event slug.
 // @Summary List photos by event slug
 // @Description Get a paginated list of photos associated with an event slug. If the event is private, a valid token must be provided via ?token query parameter.
@@ -43,48 +114,21 @@ func ListPhoto(c fiber.Ctx) error {
 		return res.Error(c, fiber.StatusBadRequest, "Slug event tidak boleh kosong", nil)
 	}
 
-	salt, isPrivate, err := event.GetEventSaltBySlug(c.Context(), slug)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return res.Error(c, fiber.StatusNotFound, "Event tidak ditemukan", err.Error())
-		}
-		return res.Error(c, fiber.StatusInternalServerError, "Terjadi kesalahan saat memeriksa event", err.Error())
-	}
-
 	f := new(ListPhotoRequest)
 
 	if err := c.Bind().Query(f); err != nil {
 		return res.Error(c, fiber.StatusBadRequest, "Format parameter salah", err.Error())
 	}
 
-	if isPrivate {
-		token := f.Token
-		if token == "" {
-			token = c.Query("token")
-		}
-		if token == "" || token != salt {
-			return res.Error(c, fiber.StatusForbidden, "Akses ditolak: token tidak valid atau tidak disertakan", nil)
-		}
+	token := f.Token
+	if token == "" {
+		token = c.Query("token")
+	}
+	if ok, err := authorizeEventPhotos(c, slug, token); !ok {
+		return err
 	}
 
-	wlColumn := [...]string{"id", "event_id", "filename", "created_at"}
-	f.SetDefaults("created_at", "desc")
-
-	validate := validator.New(validator.WithRequiredStructEnabled())
-	if err := validate.Struct(f); err != nil {
-		return res.Error(c, fiber.ErrBadRequest.Code, "Validasi parameter gagal", err.Error())
-	}
-	if !slices.Contains(wlColumn[:], f.OrderBy) {
-		return res.Error(c, fiber.ErrBadRequest.Code, "Validasi parameter gagal", errors.New("Error:Field validation for 'OrderBy'. can't use column '"+f.OrderBy+"' as order by").Error())
-	}
-
-	list, meta, err := GetListPhoto(c.Context(), slug, &f.Pagination)
-
-	if err != nil {
-		return res.Error(c, fiber.StatusInternalServerError, "Terjadi kesalahan saat melakukan query", err.Error())
-	}
-
-	return res.Success(c, "Berhasil mendapatkan data", list, &meta)
+	return listEventPhotos(c, slug, f)
 }
 
 // AddPhoto adds a new photo to an event.
@@ -237,9 +281,11 @@ func UploadPhoto(c fiber.Ctx) error {
 // @Produce json
 // @Param slug path string true "Event Slug"
 // @Param preview path string true "Preview Filename"
+// @Param token query string false "Access token for private events"
 // @Success 200 {object} response.JSONResponse "Successfully generated link"
 // @Failure 400 {object} response.JSONResponse "Bad request"
-// @Failure 404 {object} response.JSONResponse "Photo not found"
+// @Failure 403 {object} response.JSONResponse "Forbidden"
+// @Failure 404 {object} response.JSONResponse "Photo or event not found"
 // @Failure 500 {object} response.JSONResponse "Internal server error"
 // @Router /photos/{slug}/original/{preview} [get]
 func GetOriginalPhoto(c fiber.Ctx) error {
@@ -251,6 +297,10 @@ func GetOriginalPhoto(c fiber.Ctx) error {
 	}
 	if preview == "" {
 		return res.Error(c, fiber.StatusBadRequest, "Preview tidak boleh kosong", nil)
+	}
+
+	if ok, err := authorizeEventPhotos(c, slug, c.Query("token")); !ok {
+		return err
 	}
 
 	if s3.S3Client == nil {
