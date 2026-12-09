@@ -243,27 +243,17 @@ func TestGetEventDetailPrivateTokenValidation(t *testing.T) {
 		t.Errorf("Expected status 200 for public event, got %d", respPub.StatusCode)
 	}
 
-	// Case 2: Private event without token -> 403 Forbidden
+	// Case 2: Private event without token -> 200 OK (public-safe event info only, photos remain token-gated)
 	reqPrivNoToken := httptest.NewRequest("GET", "/events/"+privateSlug, nil)
 	respPrivNoToken, err := app.Test(reqPrivNoToken)
 	if err != nil {
 		t.Fatalf("Private event without token request failed: %v", err)
 	}
-	if respPrivNoToken.StatusCode != http.StatusForbidden {
-		t.Errorf("Expected status 403 for private event without token, got %d", respPrivNoToken.StatusCode)
+	if respPrivNoToken.StatusCode != http.StatusOK {
+		t.Errorf("Expected status 200 for private event info without token, got %d", respPrivNoToken.StatusCode)
 	}
 
-	// Case 3: Private event with wrong token -> 403 Forbidden
-	reqPrivWrongToken := httptest.NewRequest("GET", "/events/"+privateSlug+"?token=wrongtoken", nil)
-	respPrivWrongToken, err := app.Test(reqPrivWrongToken)
-	if err != nil {
-		t.Fatalf("Private event with wrong token request failed: %v", err)
-	}
-	if respPrivWrongToken.StatusCode != http.StatusForbidden {
-		t.Errorf("Expected status 403 for private event with wrong token, got %d", respPrivWrongToken.StatusCode)
-	}
-
-	// Case 4: Private event with correct token -> 200 OK
+	// Case 3: Private event with token -> 200 OK
 	reqPrivCorrectToken := httptest.NewRequest("GET", "/events/"+privateSlug+"?token="+expectedSalt, nil)
 	respPrivCorrectToken, err := app.Test(reqPrivCorrectToken)
 	if err != nil {

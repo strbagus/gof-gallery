@@ -142,10 +142,8 @@ func AddEvent(c fiber.Ctx) error {
 // @Accept json
 // @Produce json
 // @Param slug path string true "Event Slug"
-// @Param token query string false "Access token for private events"
 // @Success 200 {object} response.JSONResponse{data=event.EventDetailResponse} "Successfully retrieved event"
 // @Failure 400 {object} response.JSONResponse "Bad request"
-// @Failure 403 {object} response.JSONResponse "Forbidden"
 // @Failure 404 {object} response.JSONResponse "Event not found"
 // @Failure 500 {object} response.JSONResponse "Internal server error"
 // @Security CookieAuth
@@ -154,21 +152,6 @@ func GetEventDetail(c fiber.Ctx) error {
 	slug := c.Params("slug")
 	if slug == "" {
 		return res.Error(c, fiber.StatusBadRequest, "Slug event tidak boleh kosong", nil)
-	}
-
-	salt, isPrivate, err := GetEventSaltBySlug(c.Context(), slug)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return res.Error(c, fiber.StatusNotFound, "Event tidak ditemukan", err.Error())
-		}
-		return res.Error(c, fiber.StatusInternalServerError, "Terjadi kesalahan saat memeriksa data event", err.Error())
-	}
-
-	if isPrivate {
-		token := c.Query("token")
-		if token == "" || token != salt {
-			return res.Error(c, fiber.StatusForbidden, "Akses ditolak: token tidak valid atau tidak disertakan", nil)
-		}
 	}
 
 	item, err := GetEventBySlug(c.Context(), slug)
