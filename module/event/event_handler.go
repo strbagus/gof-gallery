@@ -203,13 +203,17 @@ func GenerateToken(c fiber.Ctx) error {
 		return res.Error(c, fiber.ErrBadRequest.Code, "Validasi data gagal", err.Error())
 	}
 
+	if reqBody.Duration == "" && reqBody.DurationDays == nil {
+		return res.Error(c, fiber.StatusBadRequest, "Validasi data gagal", "duration or duration_days is required")
+	}
+
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		return res.Error(c, fiber.StatusInternalServerError, "Gagal membuat token acak", err.Error())
 	}
 	tokenStr := hex.EncodeToString(b)
 
-	expiresAt := time.Now().AddDate(0, 0, reqBody.DurationDays)
+	expiresAt := resolveTokenExpiry(reqBody)
 
 	tokenRecord, err := InsertEventAccessToken(c.Context(), tokenStr, event.ID, expiresAt)
 	if err != nil {
@@ -444,6 +448,35 @@ func normalizeOptionalString(s *string) *string {
 		return nil
 	}
 	return &trimmed
+}
+
+func resolveTokenExpiry(req *GenerateTokenRequest) *time.Time {
+	now := time.Now()
+	switch req.Duration {
+	case "no_expiry":
+		return nil
+	case "1d":
+		t := now.AddDate(0, 0, 1)
+		return &t
+	case "3d":
+		t := now.AddDate(0, 0, 3)
+		return &t
+	case "7d":
+		t := now.AddDate(0, 0, 7)
+		return &t
+	case "30d":
+		t := now.AddDate(0, 0, 30)
+		return &t
+	case "3m":
+		t := now.AddDate(0, 3, 0)
+		return &t
+	default:
+		if req.DurationDays != nil {
+			t := now.AddDate(0, 0, *req.DurationDays)
+			return &t
+		}
+		return nil
+	}
 }
 
 

@@ -144,6 +144,84 @@ func TestEventTokensEndpoints(t *testing.T) {
 		t.Errorf("Expected token list to be empty after delete, got %d items", len(tokensListAfter))
 	}
 
+	// --- Endpoint 1b: POST /events/:slug/tokens with duration: "no_expiry" ---
+	noExpiryBytes, _ := json.Marshal(map[string]any{"duration": "no_expiry"})
+	reqNoExpiry := httptest.NewRequest("POST", "/events/test-event-token-slug/tokens", bytes.NewReader(noExpiryBytes))
+	reqNoExpiry.Header.Set("Content-Type", "application/json")
+	respNoExpiry, err := app.Test(reqNoExpiry)
+	if err != nil {
+		t.Fatalf("POST no_expiry request failed: %v", err)
+	}
+	if respNoExpiry.StatusCode != http.StatusCreated {
+		t.Fatalf("Expected status 201 for no_expiry, got %d", respNoExpiry.StatusCode)
+	}
+	var noExpiryResp res.JSONResponse
+	if err := json.NewDecoder(respNoExpiry.Body).Decode(&noExpiryResp); err != nil {
+		t.Fatalf("Failed to decode no_expiry response: %v", err)
+	}
+	noExpiryData, ok := noExpiryResp.Data.(map[string]any)
+	if !ok {
+		t.Fatalf("Expected Data map for no_expiry, got %T", noExpiryResp.Data)
+	}
+	if noExpiryData["expires_at"] != nil {
+		t.Errorf("Expected expires_at to be nil for no_expiry, got %v", noExpiryData["expires_at"])
+	}
+	noExpiryToken, _ := noExpiryData["token"].(string)
+
+	// Verify no_expiry token appears in GET /events/:slug/tokens
+	reqGetNoExpiry := httptest.NewRequest("GET", "/events/test-event-token-slug/tokens", nil)
+	respGetNoExpiry, err := app.Test(reqGetNoExpiry)
+	if err != nil {
+		t.Fatalf("GET tokens for no_expiry failed: %v", err)
+	}
+	if respGetNoExpiry.StatusCode != http.StatusOK {
+		t.Fatalf("Expected status 200, got %d", respGetNoExpiry.StatusCode)
+	}
+	var getNoExpiryResp res.JSONResponse
+	_ = json.NewDecoder(respGetNoExpiry.Body).Decode(&getNoExpiryResp)
+	noExpiryList, _ := getNoExpiryResp.Data.([]any)
+	foundNoExpiry := false
+	for _, item := range noExpiryList {
+		if m, ok := item.(map[string]any); ok && m["token"] == noExpiryToken {
+			foundNoExpiry = true
+			if m["expires_at"] != nil {
+				t.Errorf("Expected listed no_expiry token to have nil expires_at, got %v", m["expires_at"])
+			}
+		}
+	}
+	if !foundNoExpiry {
+		t.Errorf("Expected no_expiry token %s in GET /events/:slug/tokens", noExpiryToken)
+	}
+
+	// --- Endpoint 1c: POST /events/:slug/tokens with duration: "3m" ---
+	threeMonthsBytes, _ := json.Marshal(map[string]any{"duration": "3m"})
+	reqThreeMonths := httptest.NewRequest("POST", "/events/test-event-token-slug/tokens", bytes.NewReader(threeMonthsBytes))
+	reqThreeMonths.Header.Set("Content-Type", "application/json")
+	respThreeMonths, err := app.Test(reqThreeMonths)
+	if err != nil {
+		t.Fatalf("POST 3m request failed: %v", err)
+	}
+	if respThreeMonths.StatusCode != http.StatusCreated {
+		t.Fatalf("Expected status 201 for 3m, got %d", respThreeMonths.StatusCode)
+	}
+	var threeMonthsResp res.JSONResponse
+	_ = json.NewDecoder(respThreeMonths.Body).Decode(&threeMonthsResp)
+	threeMonthsData, _ := threeMonthsResp.Data.(map[string]any)
+	if threeMonthsData["expires_at"] == nil {
+		t.Errorf("Expected non-nil expires_at for 3m")
+	}
+
+	// --- Endpoint 1d: POST /events/:slug/tokens with empty payload -> 400 ---
+	reqEmpty := httptest.NewRequest("POST", "/events/test-event-token-slug/tokens", bytes.NewReader([]byte(`{}`)))
+	reqEmpty.Header.Set("Content-Type", "application/json")
+	respEmpty, err := app.Test(reqEmpty)
+	if err != nil {
+		t.Fatalf("POST empty payload request failed: %v", err)
+	}
+	if respEmpty.StatusCode != http.StatusBadRequest {
+		t.Errorf("Expected status 400 for empty payload, got %d", respEmpty.StatusCode)
+	}
+
 	// --- Endpoint 4: PUT /events/:slug ---
 	updatePayload := map[string]any{
 		"name":       "Updated Event Name",

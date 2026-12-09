@@ -187,7 +187,7 @@ func GetEventBySlug(ctx context.Context, slug string) (EventDetailResponse, erro
 	return item, err
 }
 
-func InsertEventAccessToken(ctx context.Context, token string, eventID int, expiresAt time.Time) (*EventAccessToken, error) {
+func InsertEventAccessToken(ctx context.Context, token string, eventID int, expiresAt *time.Time) (*EventAccessToken, error) {
 	var item EventAccessToken
 	query := `
 		insert into public.event_access_tokens (token, event_id, expires_at)
@@ -223,7 +223,7 @@ func GetActiveTokensByEventSlug(ctx context.Context, slug string) ([]EventAccess
 		where
 			e.slug = $1
 			and e.deleted_at is null
-			and eat.expires_at > now()
+			and (eat.expires_at is null or eat.expires_at > now())
 		order by
 			eat.created_at desc
 	`
@@ -308,6 +308,39 @@ func GetEventSaltBySlug(ctx context.Context, slug string) (string, bool, error) 
 	`
 	err := database.PgxPool.QueryRow(ctx, query, slug).Scan(&salt, &isPrivate)
 	return salt, isPrivate, err
+}
+
+// VerifyEventAccess checks whether a request is allowed to access photos for an event.
+// Public events are always allowed; private events require a valid, non-expired token in event_access_tokens.
+func VerifyEventAccess(ctx context.Context, slug, token string) (isPrivate bool, allowed bool, err error) {
+	_, isPrivate, err = GetEventSaltBySlug(ctx, slug)
+	if err != nil {
+		return false, false, err
+	}
+	if !isPrivate {
+		return false, true, nil
+	}
+	if token == "" {
+		return true, false, nil
+	}
+
+	var exists bool
+	query := `
+		select exists (
+			select 1
+			from public.event_access_tokens eat
+			join public.events e on e.id = eat.event_id
+			where e.slug = $1
+				and e.deleted_at is null
+				and eat.token = $2
+				and (eat.expires_at is null or eat.expires_at > now())
+		)
+	`
+	err = database.PgxPool.QueryRow(ctx, query, slug, token).Scan(&exists)
+	if err != nil {
+		return true, false, err
+	}
+	return true, exists, nil
 }
 
 func GetListEventWithSalt(ctx context.Context, param *ListEventRequest) ([]EventWithSaltResponse, res.Metadata, error) {
